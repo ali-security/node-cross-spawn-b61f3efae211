@@ -17,4 +17,11 @@ describe('escape', () => {
 
         expect(Date.now() - start).toBeLessThan(1000);
     });
+
+    it('should quote commands, so that cmd.exe treats them as a single name', () => {
+        expect(escape.command('npm install')).toBe('"npm install"');
+        expect(escape.command('foo\tbar,baz;qux=quux')).toBe('"foo\tbar,baz;qux=quux"');
+        expect(escape.command('a&b^c')).toBe('"a&b^c"');
+        expect(escape.command('C:\\foo\\%CD%')).toBe('"C:\\foo\\%%cd:~,%CD%%cd:~,%"');
+    });
 });

@@ -67,9 +67,7 @@ run.methods.forEach((method) => {
             expect(stdout3).toBe('shebang works!');
         });
 
-        // Skipped on Windows: fails on the unmodified 6.0.6 baseline on windows-2022 runners (cmd.exe expands the
-        // ^%-escaped command name), independent of the argument escaping changed here
-        (isWin ? it.skip : it)('should handle commands with special shell chars', async () => {
+        it('should handle commands with special shell chars', async () => {
             fs.writeFileSync(
                 `${__dirname}/fixtures/()%!^&;, `,
                 fs.readFileSync(`${__dirname}/fixtures/pre_()%!^&;, .sh`),
