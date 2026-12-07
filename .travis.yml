@@ -5,8 +5,11 @@ node_js:
   - '5.6'
   - '5.7'
   - '6'
-  - 'node'
+  - '20'
   - 'lts/*'
+install:
+  # npm 2/3 (Node 4/5) cannot read lockfileVersion 3: install the locked tree with Node 20's npm, then test on the leg's Node
+  - if echo "$TRAVIS_NODE_VERSION" | grep -qE '^[45]\.'; then nvm install 20 && npm ci && nvm use "$TRAVIS_NODE_VERSION"; else npm install; fi
 after_success:
   - "npm i codecov"
   - "node_modules/.bin/codecov"

@@ -1,0 +1,55 @@
+name: seal-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: Optional jest test path pattern
+        required: false
+        default: ''
+
+jobs:
+  # Port of upstream appveyor.yml: the Windows legs. Linux legs run on Travis.
+  test-windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['4.7', '4.8', '5.6', '5.7', '6', '8', '9', '20']
+    steps:
+      - name: Fix line endings in Windows
+        run: git config --global core.autocrlf input
+      - uses: actions/checkout@v4
+      - name: Install dependencies from the lockfile (npm ci on Node 20)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - name: Switch to the test Node version
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: node --version
+      - name: Test
+        shell: bash
+        run: node node_modules/jest/bin/jest.js --env node --coverage --no-color --verbose ${{ inputs.test-filter }}
+
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20.13.1'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: mkdir -p dist && npm pack --pack-destination dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cross-spawn-tgz
+          path: dist/cross-spawn-*.tgz
+          if-no-files-found: error
