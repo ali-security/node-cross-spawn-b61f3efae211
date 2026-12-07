@@ -7,6 +7,7 @@ const mkdirp = require('mkdirp');
 const childProcess = require('child_process');
 const pathKey = require('path-key')();
 const run = require('./util/run');
+const spawn = require('../index');
 
 const isWin = process.platform === 'win32';
 
@@ -173,6 +174,173 @@ run.methods.forEach((method) => {
                 const { stdout } = await run(method, `${__dirname}/fixtures/node_modules/.bin/echo-cmd-shim`, [arg]);
 
                 expect(stdout).toBe(arg);
+            });
+
+            it('should reject arguments with line breaks when executing `node_modules/.bin/<file>.cmd`', () => {
+                mkdirp.sync(`${__dirname}/fixtures/node_modules/.bin`);
+                fs.writeFileSync(`${__dirname}/fixtures/node_modules/.bin/echo-cmd-shim.cmd`,
+                    fs.readFileSync(`${__dirname}/fixtures/echo-cmd-shim.cmd`));
+
+                const command = `${__dirname}/fixtures/node_modules/.bin/echo-cmd-shim`;
+
+                expect(() => run(method, command, ['foo\necho injected'])).toThrow(TypeError);
+                expect(() => run(method, command, ['foo\recho injected'])).toThrow(TypeError);
+            });
+
+            it('should escape arguments when executing a batch file outside `node_modules/.bin`', async () => {
+                // Batch files that proxy arguments with %* make cmd.exe parse them a second time
+                const args = [
+                    'hello',
+                    'foo bar',
+                    '%PATH%',
+                    'x^y',
+                    'C:\\dir\\',
+                    'C:\\dir\\\\',
+                    'x\\\\" --evil',
+                    '',
+                    '" & echo injected & "',
+                    '\\" & echo injected & \\"',
+                    'a"b & echo injected',
+                    '"|echo injected',
+                    '"(foo|bar>baz|foz)"',
+                ];
+
+                const { stdout } = await run(method, `${__dirname}/fixtures/echo-forward.bat`, args);
+
+                expect(stdout).toBe(args.join('\n'));
+            });
+
+            it('should escape arguments when executing a batch file that reads them with "%~1"', async () => {
+                const args = [
+                    'hello',
+                    'foo bar',
+                    'a&b',
+                    '%PATH%',
+                    '!PATH!',
+                    'x^y',
+                    'C:\\dir\\',
+                    '"quoted"',
+                    '" & echo injected & "',
+                    '"|echo injected',
+                ];
+
+                for (const arg of args) {
+                    const { stdout } = await run(method, `${__dirname}/fixtures/echo-first-quoted.bat`, [arg]); // eslint-disable-line no-await-in-loop
+
+                    expect(stdout).toBe(arg);
+                }
+            });
+
+            it('should escape arguments when a batch file name has trailing dots or spaces', async () => {
+                // Windows strips trailing dots and spaces from file names, so cmd.exe still runs the batch file
+                const arg = '" & echo injected & "';
+                const commands = [
+                    `${__dirname}/fixtures/echo-forward.bat `,
+                    `${__dirname}/fixtures/echo-forward.bat.`,
+                    `${__dirname}/fixtures/echo-forward `,
+                    `${__dirname}/fixtures/echo-forward. `,
+                ];
+
+                for (const command of commands) {
+                    let stdout;
+
+                    try {
+                        ({ stdout } = await run(method, command, [arg])); // eslint-disable-line no-await-in-loop
+                    } catch (err) {
+                        stdout = err.stdout || '';
+                    }
+
+                    expect(stdout).not.toMatch(/^injected/m);
+                }
+            });
+
+            it('should escape arguments for batch files whose command isn\'t written as a plain name or path', async () => {
+                // cmd.exe ignores quotes in command names, ends them at the first space, tab, `,`, `;` or `=`,
+                // and finds them with the child's PATHEXT, so it may run a batch file that isn't obvious from the command
+                const fixtures = `${__dirname}/fixtures`;
+                const pathExtWithBatch = { ...process.env, PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+                const cases = [
+                    // [command, options, whether the batch file must run]
+                    ['"echo-forward.bat"', {}, true],
+                    ['"echo-forward"', {}, true],
+                    ['"echo-forward.bat', {}, true],
+                    ['echo-forward.bat"', {}, true],
+                    ['ech"o-forw"ard.bat', {}, true],
+                    ['echo-forward.bat\t', {}, false],
+                    ['echo-forward.bat foo', {}, false],
+                    ['echo-forward foo', {}, false],
+                    ['echo-forward\tfoo', {}, false],
+                    ['echo-forward,foo', {}, false],
+                    ['echo-forward;foo', {}, false],
+                    ['echo-forward=foo', {}, false],
+                    ['echo-forward', { env: pathExtWithBatch }, true],
+                ];
+                const payloads = ['"&echo injected', '" & echo injected & "'];
+                const originalPathExt = process.env.PATHEXT;
+
+                for (const [command, options, mustRun] of cases) {
+                    for (const payload of payloads) {
+                        // The PATHEXT case checks that the child's PATHEXT is used, not the parent's
+                        if (options.env) {
+                            process.env.PATHEXT = '.COM;.EXE';
+                        }
+
+                        let stdout;
+
+                        try {
+                            ({ stdout } = await run(method, command, [payload], { cwd: fixtures, ...options })); // eslint-disable-line no-await-in-loop
+                        } catch (err) {
+                            stdout = err.stdout || '';
+
+                            expect(mustRun ? `${JSON.stringify(command)} failed: ${err.message}` : '').toBe('');
+                        } finally {
+                            process.env.PATHEXT = originalPathExt;
+                        }
+
+                        expect(stdout).not.toMatch(/^injected/m);
+
+                        if (mustRun) {
+                            expect(stdout).toBe(payload);
+                        }
+                    }
+                }
+            });
+
+            it('should let batch files found in PATH know their own directory', async () => {
+                // cmd.exe sets %~dp0 to the current directory if a batch file is run with a quoted name found in PATH
+                // The PATH entry must be absolute, as `__dirname` might be relative and the command runs with a custom `cwd`
+                const dir = path.resolve(__dirname, 'fixtures', 'own-dir');
+                const env = { ...process.env, [pathKey]: `${dir}${path.delimiter}${process.env[pathKey]}` };
+
+                const { stdout } = await run(method, 'print-own-dir', { cwd: path.join(__dirname, 'fixtures'), env });
+
+                expect(stdout.trim().toLowerCase()).toBe(`${dir}${path.sep}`.toLowerCase());
+            });
+
+            it('should enable command extensions and disable delayed expansion in cmd.exe', () => {
+                const parsed = spawn._parse(`${__dirname}/fixtures/echo-forward.bat`, ['!PATH!']);
+
+                expect(parsed.args.slice(0, 5)).toEqual(['/d', '/e:on', '/v:off', '/s', '/c']);
+            });
+        }
+
+        if (isWin) {
+            it('should not expand environment variables in arguments, even if a variable named `VAR^` exists', async () => {
+                // See https://github.com/moxystudio/node-cross-spawn/issues/171
+                const env = { ...process.env, 'CROSS_SPAWN_TEST^': '"&echo injected', CROSS_SPAWN_TEST: 'expanded' };
+                const args = ['%CROSS_SPAWN_TEST%', '"%CROSS_SPAWN_TEST%"'];
+
+                const { stdout: stdout1 } = await run(method, 'node', [`${__dirname}/fixtures/echo`].concat(args), { env });
+                const { stdout: stdout2 } = await run(method, `${__dirname}/fixtures/echo-forward.bat`, args, { env });
+
+                expect(stdout1).toBe(args.join('\n'));
+                expect(stdout2).toBe(args.join('\n'));
+            });
+        }
+
+        if (isWin && run.isForceShell(method)) {
+            it('should reject arguments with line breaks when a shell is needed', () => {
+                expect(() => run(method, 'node', [`${__dirname}/fixtures/echo`, 'foo\nbar'])).toThrow(TypeError);
             });
         }
 
